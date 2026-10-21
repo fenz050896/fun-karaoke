@@ -26,6 +26,7 @@ export default function KaraokePage({
     track,
     playbackMode,
     isPlaying,
+    wantsPlayback,
     currentTime,
     duration,
     loading,
@@ -180,9 +181,9 @@ export default function KaraokePage({
           <button
             onClick={togglePlay}
             className="p-2 rounded-full bg-zinc-100 text-zinc-950 hover:bg-zinc-200 transition shrink-0"
-            aria-label={isPlaying ? 'Pause' : 'Play'}
+            aria-label={wantsPlayback ? (audioLoading ? 'Cancel buffering' : 'Pause') : 'Play'}
           >
-            {isPlaying ? (
+            {wantsPlayback ? (
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
                 <rect x="6" y="4" width="4" height="16" rx="1" />
                 <rect x="14" y="4" width="4" height="16" rx="1" />
@@ -362,7 +363,7 @@ export default function KaraokePage({
           <div className="shrink-0 mb-4">
             <div className="mb-2 flex items-center justify-between">
               <h2 className="text-sm font-semibold text-zinc-500 uppercase tracking-wider">Now Playing</h2>
-              <span className="text-xs text-zinc-600">{isPlaying ? "Playing" : "Paused"}</span>
+              <span className="text-xs text-zinc-600">{wantsPlayback && audioLoading ? "Buffering" : isPlaying ? "Playing" : "Paused"}</span>
             </div>
 
             <div className="rounded-lg border border-fuchsia-500/60 bg-fuchsia-500/10 p-3">

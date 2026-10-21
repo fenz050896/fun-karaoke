@@ -34,6 +34,7 @@ interface AudioContextValue {
   track: Track | null
   playbackMode: PlaybackMode
   isPlaying: boolean
+  wantsPlayback: boolean
   currentTime: number
   duration: number
   loading: boolean
@@ -62,8 +63,10 @@ function waitForMediaEvent(
   media: HTMLMediaElement,
   eventName: 'loadedmetadata' | 'canplay' | 'seeked',
   isReady: () => boolean,
+  signal?: AbortSignal,
   timeoutMs: number = 30000,
 ) {
+  if (signal?.aborted) return Promise.reject(new DOMException('Cancelled', 'AbortError'))
   if (media.error) return Promise.reject(new Error('Audio stream could not be loaded.'))
   if (isReady()) return Promise.resolve()
 
@@ -72,6 +75,7 @@ function waitForMediaEvent(
       window.clearTimeout(timeoutId)
       media.removeEventListener(eventName, handleReady)
       media.removeEventListener('error', handleError)
+      signal?.removeEventListener('abort', handleAbort)
     }
     const handleReady = () => {
       cleanup()
@@ -81,6 +85,10 @@ function waitForMediaEvent(
       cleanup()
       reject(new Error('Audio stream could not be loaded.'))
     }
+    const handleAbort = () => {
+      cleanup()
+      reject(new DOMException('Cancelled', 'AbortError'))
+    }
     const timeoutId = window.setTimeout(() => {
       cleanup()
       reject(new Error('Audio stream timed out.'))
@@ -88,6 +96,7 @@ function waitForMediaEvent(
 
     media.addEventListener(eventName, handleReady, { once: true })
     media.addEventListener('error', handleError, { once: true })
+    signal?.addEventListener('abort', handleAbort, { once: true })
   })
 }
 
@@ -115,6 +124,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const loadTokenRef = useRef(0)
   const playTokenRef = useRef(0)
   const playPendingRef = useRef(false)
+  const mediaWaitRef = useRef<AbortController | null>(null)
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const driftRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
@@ -122,6 +132,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const [track, setTrack] = useState<Track | null>(null)
   const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('karaoke')
   const [isPlaying, setIsPlaying] = useState(false)
+  const [wantsPlayback, setWantsPlayback] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [loading, setLoading] = useState(false)
@@ -131,6 +142,11 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
   const videoIdRef = useRef(videoId)
   const loadingIdRef = useRef<string | null>(null)
+
+  const updatePlaybackIntent = useCallback((value: boolean) => {
+    wantsPlaybackRef.current = value
+    setWantsPlayback(value)
+  }, [])
 
   const ensureAudioGraph = useCallback(() => {
     if (ctxRef.current && ctxRef.current.state !== 'closed') return ctxRef.current
@@ -207,7 +223,8 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const alignVocals = useCallback(() => {
     const instrumental = instrumentalRef.current
     const vocals = vocalsRef.current
-    if (!instrumental || !vocals || vocals.seeking || !Number.isFinite(instrumental.currentTime)) return
+    if (!instrumental || !vocals || vocals.error || vocals.readyState < HTMLMediaElement.HAVE_METADATA ||
+        vocals.seeking || !Number.isFinite(instrumental.currentTime)) return
 
     const drift = Math.abs(vocals.currentTime - instrumental.currentTime)
     if (drift > DRIFT_CORRECTION_SECONDS) {
@@ -218,8 +235,9 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
   const setPaused = useCallback(() => {
     playTokenRef.current += 1
+    if (playPendingRef.current) mediaWaitRef.current?.abort()
     playPendingRef.current = false
-    wantsPlaybackRef.current = false
+    updatePlaybackIntent(false)
     isPlayingRef.current = false
     seekingRef.current = false
     seekTokenRef.current += 1
@@ -227,10 +245,11 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     clearTimers()
     setIsPlaying(false)
     setAudioLoading(false)
-  }, [clearTimers, pauseBoth])
+  }, [clearTimers, pauseBoth, updatePlaybackIntent])
 
   const resetPlayback = useCallback(() => {
     setPaused()
+    mediaWaitRef.current?.abort()
     setVocalGain(0, true)
   }, [setPaused, setVocalGain])
 
@@ -272,32 +291,43 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     if (playPendingRef.current) return false
     const instrumental = instrumentalRef.current
     const vocals = vocalsRef.current
-    if (!instrumental || !vocals || !instrumental.src || !vocals.src ||
-        instrumental.readyState < HTMLMediaElement.HAVE_METADATA ||
-        vocals.readyState < HTMLMediaElement.HAVE_METADATA) return false
+    if (!instrumental?.src || instrumental.readyState < HTMLMediaElement.HAVE_METADATA) return false
 
     const token = ++playTokenRef.current
+    const controller = new AbortController()
+    mediaWaitRef.current?.abort()
+    mediaWaitRef.current = controller
     playPendingRef.current = true
-    wantsPlaybackRef.current = true
+    updatePlaybackIntent(true)
     setAudioLoading(true)
 
     try {
+      const needsVocals = modeRef.current === 'full'
+      if (needsVocals) {
+        if (!vocals?.src) throw new Error('Vocals stream is not ready. Try Karaoke mode or retry audio.')
+        if (vocals.error) throw new Error('Vocals stream could not be loaded.')
+        if (vocals.readyState < HTMLMediaElement.HAVE_METADATA) {
+          await waitForMediaEvent(vocals, 'loadedmetadata',
+            () => vocals.readyState >= HTMLMediaElement.HAVE_METADATA, controller.signal)
+          if (playTokenRef.current !== token) return false
+        }
+      }
       alignVocals()
       const ctx = ensureAudioGraph()
-      // Start both media elements while the user gesture is still active.
+      // Start required media elements while the user gesture is still active.
       const resume = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve()
       setVocalGain(0, true)
-      const vocalsPlay = vocals.play()
-      const instrumentalPlay = instrumental.play()
-      const vocalsReady = vocalsPlay.catch(error => {
-        if (modeRef.current === 'full') throw error
-      })
-      await Promise.all([resume, instrumentalPlay, vocalsReady])
+      const required = [resume, instrumental.play()]
+      if (vocals?.src && !vocals.error && vocals.readyState >= HTMLMediaElement.HAVE_METADATA) {
+        const vocalsPlay = vocals.play()
+        if (needsVocals) required.push(vocalsPlay)
+        else void vocalsPlay.catch(() => undefined)
+      }
+      await Promise.all(required)
       if (playTokenRef.current !== token) return false
 
-      wantsPlaybackRef.current = true
       isPlayingRef.current = true
-      if (modeRef.current === 'full' && vocals.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+      if (modeRef.current === 'full' && vocals && vocals.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
         alignVocals()
         if (!vocals.paused && !vocals.seeking) setVocalGain(1)
       }
@@ -312,7 +342,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       isPlayingRef.current = false
       setIsPlaying(false)
       clearTimers()
-      wantsPlaybackRef.current = false
+      updatePlaybackIntent(false)
       setAudioLoading(false)
       if (!autoplay || !isAutoplayBlock(playError)) {
         setAudioError(playError instanceof Error ? playError.message : 'Audio playback failed.')
@@ -320,8 +350,9 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       return false
     } finally {
       if (playTokenRef.current === token) playPendingRef.current = false
+      if (mediaWaitRef.current === controller) mediaWaitRef.current = null
     }
-  }, [alignVocals, clearTimers, ensureAudioGraph, pauseBoth, setVocalGain, startTimers])
+  }, [alignVocals, clearTimers, ensureAudioGraph, pauseBoth, setVocalGain, startTimers, updatePlaybackIntent])
 
   useEffect(() => {
     ensureAudioGraph()
@@ -342,7 +373,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       pauseBoth()
     }
     const handleInstrumentalCanPlay = () => {
-      if (!wantsPlaybackRef.current || seekingRef.current || playPendingRef.current || !instrumental.paused) return
+      if (loadingIdRef.current || !wantsPlaybackRef.current || seekingRef.current || playPendingRef.current || !instrumental.paused) return
       void playBoth()
     }
     const handleVocalsWaiting = () => {
@@ -353,7 +384,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       if (vocals.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) setVocalGain(1)
     }
     const handleVocalsCanPlay = () => {
-      if (modeRef.current !== 'full' || !wantsPlaybackRef.current || !isPlayingRef.current || vocals.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return
+      if (modeRef.current !== 'full' || playPendingRef.current || !wantsPlaybackRef.current || !isPlayingRef.current || vocals.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return
       const token = playTokenRef.current
       alignVocals()
       void vocals.play().then(() => {
@@ -385,6 +416,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       loadTokenRef.current += 1
       loadingIdRef.current = null
       setPaused()
+      mediaWaitRef.current?.abort()
       instrumental.removeEventListener('ended', handleEnded)
       instrumental.removeEventListener('waiting', handleInstrumentalWaiting)
       instrumental.removeEventListener('canplay', handleInstrumentalCanPlay)
@@ -418,7 +450,8 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const playTrack = useCallback(async (vid: string, mode?: PlaybackMode) => {
     const instrumental = instrumentalRef.current
     if (vid === loadingIdRef.current) return
-    if (vid === videoIdRef.current && instrumental?.src && !instrumental.error && !vocalsRef.current?.error && !audioError) {
+    if (vid === videoIdRef.current && instrumental?.src && !instrumental.error &&
+        (modeRef.current === 'karaoke' || !vocalsRef.current?.error) && !audioError) {
       if (!isPlayingRef.current && !playPendingRef.current) void playBoth()
       return
     }
@@ -484,32 +517,34 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     nextInstrumental.load()
     nextVocals.load()
 
+    const controller = new AbortController()
+    mediaWaitRef.current = controller
+    updatePlaybackIntent(true)
     try {
-      await Promise.all([
-        waitForMediaEvent(
-          nextInstrumental,
-          'loadedmetadata',
-          () => nextInstrumental.readyState >= HTMLMediaElement.HAVE_METADATA,
-        ),
-        waitForMediaEvent(
-          nextVocals,
-          'loadedmetadata',
-          () => nextVocals.readyState >= HTMLMediaElement.HAVE_METADATA,
-        ),
-      ])
-      if (loadTokenRef.current !== token) return
+      await waitForMediaEvent(
+        nextInstrumental,
+        'loadedmetadata',
+        () => nextInstrumental.readyState >= HTMLMediaElement.HAVE_METADATA,
+        controller.signal,
+      )
+      if (loadTokenRef.current !== token || controller.signal.aborted) return
+      if (mediaWaitRef.current === controller) mediaWaitRef.current = null
 
       setDuration(nextInstrumental.duration || 0)
       setCurrentTime(0)
-      await playBoth(true)
+      setAudioLoading(false)
+      loadingIdRef.current = null
+      if (wantsPlaybackRef.current) await playBoth(true)
     } catch (mediaError) {
-      if (loadTokenRef.current !== token) return
+      if (loadTokenRef.current !== token || controller.signal.aborted) return
+      updatePlaybackIntent(false)
       setAudioLoading(false)
       setAudioError(mediaError instanceof Error ? mediaError.message : 'Audio stream could not be loaded.')
     } finally {
+      if (mediaWaitRef.current === controller) mediaWaitRef.current = null
       if (loadTokenRef.current === token) loadingIdRef.current = null
     }
-  }, [audioError, ensureAudioGraph, playBoth, resetPlayback])
+  }, [audioError, ensureAudioGraph, playBoth, resetPlayback, updatePlaybackIntent])
 
   const reloadTrackMetadata = useCallback(async (vid: string) => {
     const data: Track = await getTrack(vid)
@@ -526,24 +561,46 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     if (mode === 'karaoke') {
       setVocalGain(0)
       setAudioError(null)
+      if (playPendingRef.current) {
+        playTokenRef.current += 1
+        playPendingRef.current = false
+        mediaWaitRef.current?.abort()
+        if (wantsPlaybackRef.current) void playBoth(true)
+      }
       return
     }
 
     const vocals = vocalsRef.current
-    if (!vocals) return
+    if (!vocals || vocals.error) {
+      setAudioError('Vocals stream is not ready. Try Karaoke mode or retry audio.')
+      return
+    }
     setVocalGain(0, true)
     alignVocals()
     if (wantsPlaybackRef.current && isPlayingRef.current) {
       const token = playTokenRef.current
-      void vocals.play().then(() => {
-        if (playTokenRef.current === token && modeRef.current === 'full' && !vocals.seeking) setVocalGain(1)
-      }).catch(error => {
-        if (playTokenRef.current === token && modeRef.current === 'full') {
-          setAudioError(error instanceof Error ? error.message : 'Vocals stream could not be played.')
-        }
-      })
+      const controller = new AbortController()
+      mediaWaitRef.current?.abort()
+      mediaWaitRef.current = controller
+      void waitForMediaEvent(vocals, 'loadedmetadata',
+        () => vocals.readyState >= HTMLMediaElement.HAVE_METADATA, controller.signal)
+        .then(async () => {
+          if (playTokenRef.current !== token || modeRef.current !== 'full' || !wantsPlaybackRef.current) return
+          alignVocals()
+          await vocals.play()
+          if (playTokenRef.current === token && modeRef.current === 'full' && !vocals.seeking) {
+            setVocalGain(1)
+            setAudioError(null)
+          }
+        }).catch(error => {
+          if (!controller.signal.aborted && playTokenRef.current === token && modeRef.current === 'full') {
+            setAudioError(error instanceof Error ? error.message : 'Vocals stream could not be played.')
+          }
+        }).finally(() => {
+          if (mediaWaitRef.current === controller) mediaWaitRef.current = null
+        })
     }
-  }, [alignVocals, setVocalGain])
+  }, [alignVocals, playBoth, setVocalGain])
 
   const togglePlay = useCallback(() => {
     if (isPlayingRef.current || wantsPlaybackRef.current) {
@@ -574,7 +631,9 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     const target = Math.max(0, Math.min(time, Number.isFinite(instrumental.duration) ? instrumental.duration : time))
     try {
       instrumental.currentTime = target
-      vocals.currentTime = target
+      if (!vocals.error && vocals.readyState >= HTMLMediaElement.HAVE_METADATA) {
+        vocals.currentTime = target
+      }
       setCurrentTime(target)
       const waits = [waitForMediaEvent(instrumental, 'seeked', () => !instrumental.seeking)]
       if (modeRef.current === 'full' && vocals.readyState >= HTMLMediaElement.HAVE_METADATA) {
@@ -588,18 +647,18 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       if (wasPlaying) await playBoth()
     } catch (seekError) {
       if (seekTokenRef.current !== seekToken || loadTokenRef.current !== loadToken) return
-      wantsPlaybackRef.current = false
+      updatePlaybackIntent(false)
       setAudioLoading(false)
       setAudioError(seekError instanceof Error ? seekError.message : 'Audio seek failed.')
     } finally {
       if (seekTokenRef.current === seekToken) seekingRef.current = false
     }
-  }, [clearTimers, pauseBoth, playBoth])
+  }, [clearTimers, pauseBoth, playBoth, updatePlaybackIntent])
 
   const value = useMemo(() => ({
-    videoId, track, playbackMode, isPlaying, currentTime, duration, loading, audioLoading,
+    videoId, track, playbackMode, isPlaying, wantsPlayback, currentTime, duration, loading, audioLoading,
     error, audioError, playTrack, reloadTrackMetadata, setMode, togglePlay, seek,
-  }), [videoId, track, playbackMode, isPlaying, currentTime, duration, loading, audioLoading,
+  }), [videoId, track, playbackMode, isPlaying, wantsPlayback, currentTime, duration, loading, audioLoading,
       error, audioError, playTrack, reloadTrackMetadata, setMode, togglePlay, seek])
 
   return (

@@ -7,7 +7,7 @@ import Link from 'next/link'
 export default function MiniPlayer() {
   const {
     track,
-    isPlaying,
+    wantsPlayback,
     currentTime,
     duration,
     playbackMode,
@@ -54,9 +54,9 @@ export default function MiniPlayer() {
         <button
           onClick={togglePlay}
           className="p-2 rounded-full bg-zinc-100 text-zinc-950 hover:bg-zinc-200 transition"
-          aria-label={isPlaying ? 'Pause' : 'Play'}
+          aria-label={wantsPlayback ? (audioLoading ? 'Cancel buffering' : 'Pause') : 'Play'}
         >
-          {isPlaying ? (
+          {wantsPlayback ? (
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
               <rect x="6" y="4" width="4" height="16" rx="1" />
               <rect x="14" y="4" width="4" height="16" rx="1" />

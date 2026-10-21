@@ -80,10 +80,26 @@ export async function searchYouTube(query: string, maxResults: number = 10, sear
   }
 }
 
-export async function checkTrackExists(videoId: string) {
-  const res = await fetch(`${API_BASE}/track/${videoId}/exists`);
-  if (!res.ok) throw new Error("Check failed");
-  return res.json();
+export type TrackAvailability = {
+  exists: boolean | null
+  status: string
+}
+
+export async function checkTrackExists(videoId: string): Promise<TrackAvailability> {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), 5000)
+  try {
+    const res = await fetch(`${API_BASE}/track/${videoId}/exists`, { signal: controller.signal })
+    if (!res.ok) throw new Error('Check failed')
+    return await res.json()
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new ApiClientError('Track status check timed out.', 'request_timeout')
+    }
+    throw error
+  } finally {
+    clearTimeout(timeoutId)
+  }
 }
 
 export async function startProcess(videoId: string, title: string, artist: string, mode: string = "karaoke", save: boolean = true) {

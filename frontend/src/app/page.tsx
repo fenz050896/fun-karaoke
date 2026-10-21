@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import {
   searchYouTube,
   checkTrackExists,
@@ -9,6 +9,7 @@ import {
   addToQueue,
   removeFromQueue,
   startProcess,
+  type TrackAvailability,
 } from '@/lib/api'
 import { useToast } from '@/lib/toast-context'
 import SearchForm from '@/components/home/SearchForm'
@@ -40,11 +41,12 @@ export default function Home() {
   const [searchError, setSearchError] = useState<string | null>(null)
   const [downloadedSongs, setDownloadedSongs] = useState<DownloadedSong[]>([])
   const [playQueue, setPlayQueue] = useState<DownloadedSong[]>([])
-  const [existingMap, setExistingMap] = useState<
-    Record<string, { exists: boolean; status: string }>
-  >({})
+  const [existingMap, setExistingMap] = useState<Record<string, TrackAvailability>>({})
+  const searchTokenRef = useRef(0)
 
   const { success, error, info } = useToast()
+
+  useEffect(() => () => { searchTokenRef.current += 1 }, [])
 
   // Load downloaded songs and queue on mount
   useEffect(() => {
@@ -75,34 +77,39 @@ export default function Home() {
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!query.trim()) return
+    const token = ++searchTokenRef.current
     setLoading(true)
     setSearchError(null)
     setHasSearched(true)
+    setExistingMap({})
     try {
       const data = await searchYouTube(query, 10, searchType)
+      if (searchTokenRef.current !== token) return
       const items: SearchResult[] = data.results || []
       setResults(items)
+      setExistingMap(Object.fromEntries(items.map(item => [
+        item.videoId, { exists: null, status: 'checking' },
+      ])))
+      setLoading(false)
 
-      const map: Record<string, { exists: boolean; status: string }> = {}
-      await Promise.all(
-        items.map(async (item) => {
-          try {
-            const res = await checkTrackExists(item.videoId)
-            map[item.videoId] = res
-          } catch {
-            map[item.videoId] = { exists: false, status: 'not_found' }
-          }
-        }),
-      )
-      setExistingMap(map)
+      items.forEach(item => {
+        const update = (availability: TrackAvailability) => {
+          if (searchTokenRef.current !== token) return
+          setExistingMap(prev => ({ ...prev, [item.videoId]: availability }))
+        }
+        void checkTrackExists(item.videoId).then(update).catch(() => {
+          update({ exists: null, status: 'unknown' })
+        })
+      })
     } catch (err) {
+      if (searchTokenRef.current !== token) return
       const message = err instanceof Error ? err.message : 'Unknown error'
       setResults([])
       setExistingMap({})
       setSearchError(message)
       error('Search failed: ' + message)
     } finally {
-      setLoading(false)
+      if (searchTokenRef.current === token) setLoading(false)
     }
   }
 
@@ -154,10 +161,17 @@ export default function Home() {
   }
 
   const handleProcess = async (item: SearchResult) => {
+    const availability = existingMap[item.videoId]
+    if (availability?.exists !== false || availability.status !== 'not_found') return
+    const token = searchTokenRef.current
+    setExistingMap(prev => ({ ...prev, [item.videoId]: { exists: true, status: 'processing' } }))
     try {
       await startProcess(item.videoId, item.title, item.artist)
       success('Processing started. Visit the Processing page to track progress.')
     } catch (err) {
+      if (searchTokenRef.current === token) {
+        setExistingMap(prev => ({ ...prev, [item.videoId]: { exists: null, status: 'unknown' } }))
+      }
       error('Failed to process: ' + (err instanceof Error ? err.message : 'Unknown error'))
     }
   }

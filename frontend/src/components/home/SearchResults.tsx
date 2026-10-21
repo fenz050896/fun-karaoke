@@ -1,6 +1,7 @@
 'use client'
 
 import { AnimatePresence } from 'framer-motion'
+import type { TrackAvailability } from '@/lib/api'
 import SearchResultItem from './SearchResultItem'
 import EmptyState from '@/components/shared/EmptyState'
 import { SkeletonList } from '@/components/shared/Skeleton'
@@ -14,7 +15,7 @@ interface SearchResult {
 
 interface SearchResultsProps {
   results: SearchResult[]
-  existingMap: Record<string, { exists: boolean; status: string }>
+  existingMap: Record<string, TrackAvailability>
   playQueue: { videoId: string }[]
   onProcess: (item: SearchResult) => void
   onPlay: (videoId: string) => void
@@ -85,7 +86,15 @@ export default function SearchResults({
         <AnimatePresence mode="popLayout">
           {results.map((item, index) => {
             const existing = existingMap[item.videoId]
-            const isDownloaded = existing?.exists && existing.status === 'ready'
+            const isDownloaded = existing?.exists === true && existing.status === 'ready'
+            const canProcess = existing?.exists === false && existing.status === 'not_found'
+            const statusMessage = !existing || existing.status === 'checking'
+              ? 'Checking status...'
+              : existing.status === 'unknown'
+                ? 'Status unavailable'
+                : !isDownloaded && existing.exists === true
+                  ? 'Processing'
+                  : null
             const isInQueue = playQueue.some(
               (q) => q.videoId === item.videoId,
             )
@@ -96,6 +105,8 @@ export default function SearchResults({
                 item={item}
                 isDownloaded={isDownloaded}
                 isInQueue={isInQueue}
+                canProcess={canProcess}
+                statusMessage={statusMessage}
                 onProcess={onProcess}
                 onPlay={onPlay}
                 onAddToQueue={onAddToQueue}

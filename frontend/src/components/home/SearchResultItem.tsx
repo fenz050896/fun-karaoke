@@ -13,6 +13,8 @@ interface SearchResultItemProps {
   item: SearchResult
   isDownloaded: boolean
   isInQueue: boolean
+  canProcess: boolean
+  statusMessage: string | null
   onProcess: (item: SearchResult) => void
   onPlay: (videoId: string) => void
   onAddToQueue: (item: SearchResult) => void
@@ -29,6 +31,8 @@ export default function SearchResultItem({
   item,
   isDownloaded,
   isInQueue,
+  canProcess,
+  statusMessage,
   onProcess,
   onPlay,
   onAddToQueue,
@@ -108,7 +112,7 @@ export default function SearchResultItem({
               + Queue
             </motion.button>
           </>
-        ) : (
+        ) : canProcess ? (
           <motion.button
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.95 }}
@@ -122,6 +126,10 @@ export default function SearchResultItem({
           >
             Process
           </motion.button>
+        ) : (
+          <span className="px-4 py-2 text-xs text-zinc-500 dark:text-zinc-400" role="status">
+            {statusMessage || 'Status unavailable'}
+          </span>
         )}
       </div>
     </motion.div>
