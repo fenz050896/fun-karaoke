@@ -287,8 +287,12 @@ async def run():
             worker = getattr(config, "processing_worker", None)
         pid = int(pid_file.read_text())
         stat = Path(f"/proc/{pid}/stat")
+        try:
+            process_alive = stat.read_text().split()[2] != "Z"
+        except FileNotFoundError:
+            process_alive = False
         print(json.dumps({
-            "processAlive": stat.exists() and stat.read_text().split()[2] != "Z",
+            "processAlive": process_alive,
             "workerStopped": worker is not None and not worker.is_alive(),
             "downloads": download_mock.call_count,
             "jobs": json.loads(config.JOBS_FILE.read_text()),

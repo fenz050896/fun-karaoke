@@ -85,8 +85,11 @@ class ProcessRunnerTests(unittest.TestCase):
                 self.assertTrue(pid_file.exists(), "Child did not start before timeout")
                 pid = int(pid_file.read_text())
                 stat = Path(f"/proc/{pid}/stat")
-                if stat.exists():
-                    self.assertEqual(stat.read_text().split()[2], "Z", "Child is still running")
+                try:
+                    state = stat.read_text().split()[2]
+                except FileNotFoundError:
+                    state = None
+                self.assertIn(state, (None, "Z"), "Child is still running")
             finally:
                 if pid_file.exists():
                     try:
