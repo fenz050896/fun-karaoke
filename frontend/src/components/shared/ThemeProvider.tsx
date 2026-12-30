@@ -3,9 +3,8 @@
 import {
   createContext,
   useContext,
-  useState,
+  useSyncExternalStore,
   useEffect,
-  useCallback,
   type ReactNode,
 } from 'react'
 
@@ -21,19 +20,32 @@ interface ThemeContextValue {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null)
 
-function resolveTheme(theme: Theme): ResolvedTheme {
-  if (theme !== 'system') return theme
-  if (typeof window === 'undefined') return 'dark'
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+function subscribe(notify: () => void) {
+  const media = window.matchMedia('(prefers-color-scheme: dark)')
+  media.addEventListener('change', notify)
+  window.addEventListener('storage', notify)
+  window.addEventListener('themechange', notify)
+  return () => {
+    media.removeEventListener('change', notify)
+    window.removeEventListener('storage', notify)
+    window.removeEventListener('themechange', notify)
+  }
 }
 
 function getStoredTheme(): Theme {
-  if (typeof window === 'undefined') return 'system'
-  return (localStorage.getItem('theme') as Theme) || 'system'
+  const value = localStorage.getItem('theme')
+  return value === 'light' || value === 'dark' ? value : 'system'
 }
 
-function applyDocumentTheme(resolved: ResolvedTheme) {
-  document.documentElement.classList.toggle('dark', resolved === 'dark')
+function getResolvedTheme(): ResolvedTheme {
+  const theme = getStoredTheme()
+  if (theme !== 'system') return theme
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+}
+
+function setTheme(theme: Theme) {
+  localStorage.setItem('theme', theme)
+  window.dispatchEvent(new Event('themechange'))
 }
 
 export function useTheme() {
@@ -43,43 +55,13 @@ export function useTheme() {
 }
 
 export default function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setThemeState] = useState<Theme>(getStoredTheme)
-  const [resolved, setResolved] = useState<ResolvedTheme>(() =>
-    resolveTheme(getStoredTheme()),
-  )
+  const theme = useSyncExternalStore<Theme>(subscribe, getStoredTheme, () => 'system')
+  const resolved = useSyncExternalStore<ResolvedTheme>(subscribe, getResolvedTheme, () => 'dark')
+  const toggleTheme = () => setTheme(resolved === 'dark' ? 'light' : 'dark')
 
-  const apply = useCallback((t: Theme) => {
-    const r = resolveTheme(t)
-    setResolved(r)
-    applyDocumentTheme(r)
-  }, [])
-
-  const setTheme = useCallback(
-    (t: Theme) => {
-      setThemeState(t)
-      localStorage.setItem('theme', t)
-      apply(t)
-    },
-    [apply],
-  )
-
-  const toggleTheme = useCallback(() => {
-    setTheme(resolved === 'dark' ? 'light' : 'dark')
-  }, [setTheme, resolved])
-
-  // Apply on mount + listen for system changes
   useEffect(() => {
-    applyDocumentTheme(resolved)
-
-    const mq = window.matchMedia('(prefers-color-scheme: dark)')
-    const handler = () => {
-      if (theme === 'system') {
-        setResolved(resolveTheme('system'))
-      }
-    }
-    mq.addEventListener('change', handler)
-    return () => mq.removeEventListener('change', handler)
-  }, [theme, resolved])
+    document.documentElement.classList.toggle('dark', resolved === 'dark')
+  }, [resolved])
 
   return (
     <ThemeContext.Provider value={{ theme, resolved, setTheme, toggleTheme }}>

@@ -6,3 +6,6 @@ faster-whisper
 httpx
 python-multipart
 aiofiles
+onnxruntime
+numpy
+soundfile

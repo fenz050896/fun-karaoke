@@ -44,7 +44,8 @@ def save_jobs():
         temp_path = JOBS_FILE.with_suffix(".json.tmp")
         try:
             with open(temp_path, "w", encoding="utf-8") as f:
-                json.dump(jobs, f, ensure_ascii=False, indent=2)
+                persistent = {key: job for key, job in jobs.items() if job.get("saved") is not False}
+                json.dump(persistent, f, ensure_ascii=False, indent=2)
             temp_path.replace(JOBS_FILE)
         finally:
             temp_path.unlink(missing_ok=True)

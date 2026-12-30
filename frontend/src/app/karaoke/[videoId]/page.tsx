@@ -3,14 +3,10 @@
 import { use, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
-import { getQueue, refreshLyrics, removeFromQueue } from '@/lib/api'
+import QueueHandle from '@/components/shared/QueueHandle'
+import { useQueue } from '@/lib/use-queue'
+import { refreshLyrics } from '@/lib/api'
 import { useAudio } from '@/lib/audio-context'
-
-type QueueItem = {
-  videoId: string
-  title: string
-  artist: string
-}
 
 export default function KaraokePage({
   params,
@@ -41,7 +37,7 @@ export default function KaraokePage({
   } = useAudio()
 
   const activeRef = useRef<HTMLDivElement | null>(null)
-  const [queue, setQueue] = useState<QueueItem[]>([])
+  const { queue, queueError, removeSong, moveSong, moving } = useQueue()
   const [seekValue, setSeekValue] = useState(0)
   const [refreshingLyrics, setRefreshingLyrics] = useState(false)
   const [lyricsRefreshMessage, setLyricsRefreshMessage] = useState<string | null>(null)
@@ -54,19 +50,6 @@ export default function KaraokePage({
       playTrack(videoId, initialMode)
     }
   }, [videoId]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Load queue
-  useEffect(() => {
-    const loadQueue = async () => {
-      try {
-        const data = await getQueue()
-        setQueue(data.queue || [])
-      } catch (err) {
-        console.error('Failed to load queue:', err)
-      }
-    }
-    loadQueue()
-  }, [])
 
   // Sync seek bar when not dragging
   useEffect(() => {
@@ -104,15 +87,6 @@ export default function KaraokePage({
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
   }, [activeIndex])
-
-  const handleRemoveFromQueue = async (videoIdToRemove: string) => {
-    try {
-      await removeFromQueue(videoIdToRemove)
-      setQueue(prev => prev.filter(q => q.videoId !== videoIdToRemove))
-    } catch (err) {
-      console.error('Failed to remove from queue:', err)
-    }
-  }
 
   const handlePlayFromQueue = (vid: string) => {
     window.location.href = `/karaoke/${vid}?mode=karaoke`
@@ -172,6 +146,8 @@ export default function KaraokePage({
         </h1>
         <p className="text-sm text-zinc-400">
           {loading ? 'Loading track...' : error ? 'Track unavailable' : track?.artist || 'Unknown artist'}
+          {track?.keepBacking && ' · Backing vocals'}
+          {track?.saved === false && ' · Temporary'}
         </p>
       </div>
 
@@ -414,16 +390,19 @@ export default function KaraokePage({
             <span className="text-xs text-zinc-600">{upcomingQueue.length} songs</span>
           </div>
 
+          {queueError && <p role="alert" className="text-sm text-red-400">{queueError}</p>}
           {upcomingQueue.length === 0 ? (
             <p className="text-zinc-500 text-sm">Queue is empty</p>
           ) : (
-            <div className="flex-1 space-y-2 overflow-y-auto pr-2 min-h-0">
+            <div data-queue-list className="flex-1 space-y-2 overflow-y-auto pr-2 min-h-0">
               {upcomingQueue.map((item, index) => (
                 <div
                   key={item.videoId}
+                  data-song={item.videoId}
                   className="p-3 rounded-lg border border-zinc-800 bg-zinc-900/50"
                 >
                   <div className="flex items-center gap-2 mb-1">
+                    <QueueHandle title={item.title} disabled={moving} onMove={moveSong} />
                     <span className="w-5 h-5 flex items-center justify-center bg-zinc-800 rounded-full text-xs shrink-0">
                       {index + 1}
                     </span>
@@ -438,7 +417,7 @@ export default function KaraokePage({
                       Play
                     </button>
                     <button
-                      onClick={() => handleRemoveFromQueue(item.videoId)}
+                      onClick={() => removeSong(item.videoId)}
                       className="px-2 py-1 rounded bg-zinc-800 text-zinc-200 text-xs font-medium hover:bg-zinc-700"
                     >
                       Remove

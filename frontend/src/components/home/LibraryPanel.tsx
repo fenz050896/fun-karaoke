@@ -1,5 +1,7 @@
 'use client'
 
+import { useState } from 'react'
+import { useAudio } from '@/lib/audio-context'
 import { motion, AnimatePresence } from 'framer-motion'
 import EmptyState from '@/components/shared/EmptyState'
 
@@ -7,9 +9,12 @@ interface DownloadedSong {
   videoId: string
   title: string
   artist: string
+  keepBacking?: boolean
 }
 
 interface LibraryPanelProps {
+  heading?: string
+  onDelete: (song: DownloadedSong) => Promise<boolean | undefined>
   songs: DownloadedSong[]
   playQueue: { videoId: string }[]
   onPlay: (videoId: string) => void
@@ -17,18 +22,32 @@ interface LibraryPanelProps {
 }
 
 export default function LibraryPanel({
+  heading = 'Downloaded Songs',
+  onDelete,
   songs,
   playQueue,
   onPlay,
   onAddToQueue,
 }: LibraryPanelProps) {
+  const [deleting, setDeleting] = useState<string | null>(null)
+  const { unloadTrack } = useAudio()
+
+  async function remove(song: DownloadedSong) {
+    setDeleting(song.videoId)
+    try {
+      if (await onDelete(song)) unloadTrack(song.videoId)
+    } finally {
+      setDeleting(null)
+    }
+  }
+
   return (
     <section className="mb-8 p-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60">
       {/* Header */}
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-2">
           <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
-            Downloaded Songs
+            {heading}
           </h2>
           {songs.length > 0 && (
             <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold border border-emerald-500/20">
@@ -70,7 +89,7 @@ export default function LibraryPanel({
                     hover:shadow-md dark:hover:shadow-emerald-500/5 transition-all duration-200"
                 >
                   {/* Music note icon */}
-                  <div className="w-8 h-8 flex items-center justify-center rounded-lg bg-emerald-500/10 shrink-0">
+                  <div className="w-8 h-8 hidden sm:flex items-center justify-center rounded-lg bg-emerald-500/10 shrink-0">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" className="text-emerald-500">
                       <path d="M9 18V5l12-2v13" />
                       <circle cx="6" cy="18" r="3" />
@@ -84,7 +103,7 @@ export default function LibraryPanel({
                       {song.title}
                     </p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                      {song.artist}
+                      {song.artist}{song.keepBacking && ' · Backing vocals'}
                     </p>
                   </div>
 
@@ -122,6 +141,17 @@ export default function LibraryPanel({
                         In Queue
                       </span>
                     )}
+                    <button
+                      aria-label={`Delete ${song.title}`}
+                      title="Delete song and audio files"
+                      disabled={deleting !== null}
+                      onClick={() => remove(song)}
+                      className="rounded-lg p-2 text-zinc-500 hover:bg-red-500/10 hover:text-red-500 disabled:opacity-50"
+                    >
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                        <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
+                      </svg>
+                    </button>
                   </div>
                 </motion.div>
               )

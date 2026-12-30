@@ -14,6 +14,8 @@ interface QueuePanelProps {
   queue: QueueItemData[]
   nowPlayingVideoId: string | null
   onPlay: (videoId: string) => void
+  moving: boolean
+  onMove: (videoId: string, target: string) => void
   onRemove: (videoId: string) => void
   onPlayAll?: () => void
 }
@@ -22,6 +24,8 @@ export default function QueuePanel({
   queue,
   nowPlayingVideoId,
   onPlay,
+  moving,
+  onMove,
   onRemove,
   onPlayAll,
 }: QueuePanelProps) {
@@ -64,11 +68,13 @@ export default function QueuePanel({
           description="Search for a song and add it to the queue"
         />
       ) : (
-        <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1 scrollbar-thin">
+        <div data-queue-list className="space-y-2 max-h-[420px] overflow-y-auto pr-1 scrollbar-thin">
           <AnimatePresence mode="popLayout">
             {queue.map((item, index) => (
               <QueueItem
                 key={item.videoId}
+                moving={moving}
+                onMove={onMove}
                 item={item}
                 index={index}
                 isNowPlaying={item.videoId === nowPlayingVideoId}

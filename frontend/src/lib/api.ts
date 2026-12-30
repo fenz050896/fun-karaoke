@@ -38,6 +38,7 @@ async function readJsonError(res: Response, fallback: string) {
     const payload = data?.error
       ?? (nestedDetail && typeof nestedDetail === 'object' ? nestedDetail : null)
 
+    if (typeof payload === 'string' && payload) return new ApiClientError(payload)
     if (payload?.message) {
       return new ApiClientError(payload.message, payload.code, payload.detail)
     }
@@ -102,13 +103,13 @@ export async function checkTrackExists(videoId: string): Promise<TrackAvailabili
   }
 }
 
-export async function startProcess(videoId: string, title: string, artist: string, mode: string = "karaoke", save: boolean = true) {
+export async function startProcess(videoId: string, title: string, artist: string, mode: string = "karaoke", save: boolean = true, keepBacking = false) {
   const res = await fetch(`${API_BASE}/process`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ videoId, title, artist, mode, save }),
+    body: JSON.stringify({ videoId, title, artist, mode, save, keepBacking }),
   });
-  if (!res.ok) throw new Error("Process failed");
+  if (!res.ok) throw await readJsonError(res, "Process failed");
   return res.json();
 }
 
@@ -140,6 +141,19 @@ export async function clearFailedProcessingJobs() {
   return res.json();
 }
 
+export async function retryProcessingJob(jobId: string) {
+  const res = await fetch(`${API_BASE}/processing-queue/${encodeURIComponent(jobId)}/retry`, { method: 'POST' })
+  if (!res.ok) throw await readJsonError(res, 'Failed to retry processing')
+  return res.json()
+}
+
+async function queueResult(res: Response, fallback: string) {
+  if (!res.ok) throw await readJsonError(res, fallback)
+  const data = await res.json()
+  if (data?.success !== true) throw new ApiClientError(data?.error || fallback, data?.code)
+  return data
+}
+
 // Add song to play queue
 export async function addToQueue(videoId: string, title: string = "", artist: string = "") {
   const res = await fetch(`${API_BASE}/queue`, {
@@ -147,11 +161,7 @@ export async function addToQueue(videoId: string, title: string = "", artist: st
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ videoId, title, artist }),
   });
-  if (!res.ok) {
-    const data = await res.json();
-    throw new Error(data.error || "Failed to add to queue");
-  }
-  return res.json();
+  return queueResult(res, 'Failed to add to queue')
 }
 
 // Remove song from play queue
@@ -159,17 +169,22 @@ export async function removeFromQueue(videoId: string) {
   const res = await fetch(`${API_BASE}/queue/${videoId}`, {
     method: "DELETE",
   });
-  if (!res.ok) throw new Error("Failed to remove from queue");
-  return res.json();
+  return queueResult(res, 'Failed to remove from queue')
 }
 
 // Move song in queue
-export async function moveQueueItem(videoId: string, direction: number = 1) {
-  const res = await fetch(`${API_BASE}/queue/${videoId}/move?direction=${direction}`, {
+export async function moveQueueItem(videoId: string, destination: number | string = 1) {
+  const query = typeof destination === 'number'
+    ? `direction=${destination}` : `target=${encodeURIComponent(destination)}`
+  const res = await fetch(`${API_BASE}/queue/${videoId}/move?${query}`, {
     method: "POST",
   });
-  if (!res.ok) throw new Error("Failed to move queue item");
-  return res.json();
+  return queueResult(res, 'Failed to move queue item')
+}
+
+export async function deleteTrack(videoId: string) {
+  const res = await fetch(`${API_BASE}/track/${encodeURIComponent(videoId)}`, { method: 'DELETE' })
+  if (!res.ok) throw await readJsonError(res, 'Failed to delete track')
 }
 
 export async function getLocalFiles() {

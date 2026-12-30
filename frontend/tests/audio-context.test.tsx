@@ -124,6 +124,16 @@ afterEach(() => {
 })
 
 describe('Karaoke playback', () => {
+  it('advances after a directly played song that was never queued', async () => {
+    const [instrumental] = mountPlayer()
+    api.removeFromQueue.mockRejectedValueOnce({ code: 'not_queued' })
+    api.getQueue.mockResolvedValueOnce({ queue: [{ videoId: 'two' }] })
+    await beginTrack()
+    await act(async () => { instrumental.ready(); await flush() })
+    await act(async () => { instrumental.dispatchEvent(new Event('ended')); await flush() })
+    expect(api.push).toHaveBeenCalledWith('/karaoke/two?mode=karaoke')
+  })
+
   it('starts instrumental without waiting for vocal metadata', async () => {
     const [instrumental, vocals] = mountPlayer()
     await beginTrack()

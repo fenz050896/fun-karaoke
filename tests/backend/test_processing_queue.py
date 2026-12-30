@@ -39,6 +39,99 @@ class ProcessingQueueTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def test_retry_reuses_failure_and_queues_once_behind_active_job(self):
+        config.processing_job_id = "busy"
+        self.jobs["failed"] = {
+            "videoId": "song", "status": "error", "error": "failed",
+            "errorCode": "timeout", "errorDetail": "old", "mode": "full", "saved": False,
+        }
+        data = asyncio.run(main.get_processing_queue())
+        self.assertEqual(data["processing"][0]["jobId"], "failed")
+        asyncio.run(main.retry_processing_job("failed"))
+        with self.assertRaises(main.HTTPException) as error:
+            asyncio.run(main.retry_processing_job("failed"))
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(self.queue, ["failed"])
+        self.assertEqual(self.jobs["failed"], {
+            "videoId": "song", "status": "queued", "error": None, "mode": "full", "saved": False,
+        })
+        self.assertEqual(json.loads(config.JOBS_FILE.read_text()), {})
+
+    def test_retry_rejects_another_active_job_for_the_same_track(self):
+        self.jobs["failed"] = {"videoId": "song", "status": "error"}
+        self.jobs["active"] = {"videoId": "song", "status": "encoding"}
+        with self.assertRaises(main.HTTPException) as error:
+            asyncio.run(main.retry_processing_job("failed"))
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(self.queue, [])
+
+    def test_delete_removes_only_selected_track_and_rolls_back_on_write_failure(self):
+        downloads = self.root / "downloads"
+        downloads.mkdir()
+        directory = self.processed / "song"
+        directory.mkdir()
+        (directory / "meta.json").write_text('{"videoId":"song","status":"ready"}')
+        (directory / "vocals.m4a").touch()
+        (downloads / "song.wav").touch()
+        (downloads / "song2.wav").touch()
+        self.jobs["job"] = {"videoId": "song", "status": "ready"}
+        queue = ["song", "song2"]
+        queue_file = self.root / "play_queue.json"
+        with patch("main.DOWNLOADS_DIR", downloads), patch("config.play_queue", queue), \
+             patch("config.PLAY_QUEUE_FILE", queue_file):
+            with patch("main.save_jobs", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                asyncio.run(main.delete_track("song"))
+            self.assertTrue((directory / "vocals.m4a").exists())
+            self.assertTrue((downloads / "song.wav").exists())
+            self.assertIn("job", self.jobs)
+            self.assertEqual(queue, ["song", "song2"])
+            asyncio.run(main.delete_track("song"))
+        self.assertFalse(directory.exists())
+        self.assertFalse((downloads / "song.wav").exists())
+        self.assertTrue((downloads / "song2.wav").exists())
+        self.assertEqual(queue, ["song2"])
+        self.assertEqual(json.loads(queue_file.read_text()), queue)
+        self.assertEqual(json.loads(config.JOBS_FILE.read_text()), {})
+
+    def test_temporary_track_expires_independently_of_saved_copy(self):
+        directory = self.processed / "song"
+        directory.mkdir()
+        saved = {"videoId": "song", "status": "ready"}
+        (directory / "meta.json").write_text(json.dumps(saved))
+        with patch("main.temporary_root", self.root), patch("main.threading.Thread"):
+            request = main.ProcessRequest(videoId="song", save=False, keepBacking=True)
+            result = asyncio.run(main.process(request))
+            playback_id = result["playbackId"]
+            self.assertNotEqual(playback_id, "song")
+            temporary = self.root / playback_id
+            temporary.mkdir()
+            (temporary / "meta.json").write_text(json.dumps({"videoId": playback_id, "saved": False}))
+            main._set_job_status(result["jobId"], "ready")
+            self.assertTrue(self.jobs[result["jobId"]]["keepBacking"])
+            self.assertEqual(json.loads(config.JOBS_FILE.read_text()), {})
+            self.assertEqual(asyncio.run(main.get_local_files())["files"], [saved])
+            self.assertEqual(asyncio.run(main.get_processing_queue())["temporary"][0]["videoId"], playback_id)
+            self.assertFalse(asyncio.run(main.track(playback_id))["saved"])
+            main._expire_tracks()
+            self.assertTrue(temporary.exists())
+            with patch("main.TEMP_IDLE_SECONDS", 0):
+                main._expire_tracks()
+            self.assertFalse(temporary.exists())
+            self.assertEqual(self.jobs, {})
+            self.assertEqual(asyncio.run(main.track("song")), saved)
+
+    def test_move_to_target_preserves_other_tracks_and_rejects_stale_drop(self):
+        path = self.root / "play_queue.json"
+        queue = ["one", "two", "three", "four"]
+        with patch("config.play_queue", queue), patch("config.PLAY_QUEUE_FILE", path):
+            asyncio.run(main.move_queue_item("one", target="three"))
+            self.assertEqual(queue, ["two", "three", "one", "four"])
+            asyncio.run(main.move_queue_item("four", target="two"))
+            self.assertEqual(queue, ["four", "two", "three", "one"])
+            result = asyncio.run(main.move_queue_item("two", target="missing"))
+            self.assertFalse(result["success"])
+            self.assertEqual(json.loads(path.read_text()), queue)
+
     def test_recovery_requeues_unfinished_jobs_and_starts_one_worker(self):
         statuses = (
             "downloading", "ready", "queued", "separating", "error",

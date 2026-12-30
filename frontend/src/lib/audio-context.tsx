@@ -25,6 +25,7 @@ type Track = {
   }
   mode?: string
   saved?: boolean
+  keepBacking?: boolean
 }
 
 type PlaybackMode = 'karaoke' | 'full'
@@ -41,6 +42,7 @@ interface AudioContextValue {
   audioLoading: boolean
   error: string | null
   audioError: string | null
+  unloadTrack: (videoId: string) => void
   playTrack: (videoId: string, mode?: PlaybackMode) => void
   reloadTrackMetadata: (videoId: string) => Promise<void>
   setMode: (mode: PlaybackMode) => void
@@ -262,15 +264,20 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     const loadToken = loadTokenRef.current
     if (!currentVideoId) return
 
-    removeFromQueue(currentVideoId).then(() =>
-      getQueue().then(data => {
+    // Direct playback can finish without the song ever joining the queue.
+    removeFromQueue(currentVideoId)
+      .catch(error => {
+        if (error?.code !== 'not_queued') throw error
+      })
+      .then(getQueue)
+      .then(data => {
         if (loadTokenRef.current !== loadToken) return
         const queue: { videoId: string }[] = data.queue || []
         if (queue.length > 0) {
           router.push(`/karaoke/${queue[0].videoId}?mode=${modeRef.current}`)
         }
       })
-    ).catch(err => console.error('Auto-advance failed:', err))
+      .catch(err => console.error('Auto-advance failed:', err))
   }, [resetPlayback, router])
 
   const startTimers = useCallback(() => {
@@ -447,18 +454,9 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     }
   }, [advanceQueue, alignVocals, clearTimers, ensureAudioGraph, pauseBoth, playBoth, resetPlayback, setPaused, setVocalGain])
 
-  const playTrack = useCallback(async (vid: string, mode?: PlaybackMode) => {
-    const instrumental = instrumentalRef.current
-    if (vid === loadingIdRef.current) return
-    if (vid === videoIdRef.current && instrumental?.src && !instrumental.error &&
-        (modeRef.current === 'karaoke' || !vocalsRef.current?.error) && !audioError) {
-      if (!isPlayingRef.current && !playPendingRef.current) void playBoth()
-      return
-    }
-
-    const token = loadTokenRef.current + 1
-    loadTokenRef.current = token
-    loadingIdRef.current = vid
+  const clearTrack = useCallback(() => {
+    loadTokenRef.current++
+    loadingIdRef.current = null
     resetPlayback()
     for (const media of [instrumentalRef.current, vocalsRef.current]) {
       if (!media) continue
@@ -472,11 +470,29 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     setVideoId(null)
     setDuration(0)
     setCurrentTime(0)
-    setLoading(true)
+    setLoading(false)
     setAudioLoading(false)
     setError(null)
     setAudioError(null)
+  }, [resetPlayback])
 
+  const unloadTrack = useCallback((vid: string) => {
+    if (videoIdRef.current === vid || loadingIdRef.current === vid) clearTrack()
+  }, [clearTrack])
+
+  const playTrack = useCallback(async (vid: string, mode?: PlaybackMode) => {
+    const instrumental = instrumentalRef.current
+    if (vid === loadingIdRef.current) return
+    if (vid === videoIdRef.current && instrumental?.src && !instrumental.error &&
+        (modeRef.current === 'karaoke' || !vocalsRef.current?.error) && !audioError) {
+      if (!isPlayingRef.current && !playPendingRef.current) void playBoth()
+      return
+    }
+
+    clearTrack()
+    const token = loadTokenRef.current
+    loadingIdRef.current = vid
+    setLoading(true)
     const selectedMode = mode || 'karaoke'
     modeRef.current = selectedMode
     setPlaybackMode(selectedMode)
@@ -544,7 +560,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       if (mediaWaitRef.current === controller) mediaWaitRef.current = null
       if (loadTokenRef.current === token) loadingIdRef.current = null
     }
-  }, [audioError, ensureAudioGraph, playBoth, resetPlayback, updatePlaybackIntent])
+  }, [audioError, clearTrack, ensureAudioGraph, playBoth, updatePlaybackIntent])
 
   const reloadTrackMetadata = useCallback(async (vid: string) => {
     const data: Track = await getTrack(vid)
@@ -657,9 +673,9 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(() => ({
     videoId, track, playbackMode, isPlaying, wantsPlayback, currentTime, duration, loading, audioLoading,
-    error, audioError, playTrack, reloadTrackMetadata, setMode, togglePlay, seek,
+    error, audioError, playTrack, unloadTrack, reloadTrackMetadata, setMode, togglePlay, seek,
   }), [videoId, track, playbackMode, isPlaying, wantsPlayback, currentTime, duration, loading, audioLoading,
-      error, audioError, playTrack, reloadTrackMetadata, setMode, togglePlay, seek])
+      error, audioError, playTrack, unloadTrack, reloadTrackMetadata, setMode, togglePlay, seek])
 
   return (
     <AudioCtx.Provider value={value}>

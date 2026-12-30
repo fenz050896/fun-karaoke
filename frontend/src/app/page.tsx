@@ -1,21 +1,23 @@
 'use client'
 
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useEffectEvent, useRef } from 'react'
 import {
   searchYouTube,
   checkTrackExists,
   getLocalFiles,
-  getQueue,
+  deleteTrack,
+  getProcessingQueue,
   addToQueue,
-  removeFromQueue,
   startProcess,
   type TrackAvailability,
 } from '@/lib/api'
+import { useQueue } from '@/lib/use-queue'
 import { useToast } from '@/lib/toast-context'
 import SearchForm from '@/components/home/SearchForm'
 import SearchResults from '@/components/home/SearchResults'
 import QueuePanel from '@/components/home/QueuePanel'
 import LibraryPanel from '@/components/home/LibraryPanel'
+import TemporaryTracks from '@/components/shared/TemporaryTracks'
 import ThemeToggle from '@/components/shared/ThemeToggle'
 import PageContainer from '@/components/shared/PageContainer'
 
@@ -39,8 +41,13 @@ export default function Home() {
   const [loading, setLoading] = useState(false)
   const [hasSearched, setHasSearched] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
+  const [saveSongs, setSaveSongs] = useState(true)
+  const [keepBacking, setKeepBacking] = useState(false)
+  const [libraryVersion, setLibraryVersion] = useState(0)
+  const [temporarySongs, setTemporarySongs] = useState<DownloadedSong[]>([])
+  const [legacySongs, setLegacySongs] = useState<DownloadedSong[]>([])
   const [downloadedSongs, setDownloadedSongs] = useState<DownloadedSong[]>([])
-  const [playQueue, setPlayQueue] = useState<DownloadedSong[]>([])
+  const { queue: playQueue, refreshQueue, queueError, removeSong, moveSong, moving } = useQueue()
   const [existingMap, setExistingMap] = useState<Record<string, TrackAvailability>>({})
   const searchTokenRef = useRef(0)
 
@@ -48,31 +55,67 @@ export default function Home() {
 
   useEffect(() => () => { searchTokenRef.current += 1 }, [])
 
-  // Load downloaded songs and queue on mount
+  const currentAvailability = useEffectEvent(() => existingMap)
+
   useEffect(() => {
-    const loadData = async () => {
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout>
+    let readyCount: number | undefined
+    let library: DownloadedSong[] | undefined
+
+    async function poll() {
+      const token = searchTokenRef.current
+      const snapshot = currentAvailability()
       try {
-        const [localData, queueData] = await Promise.all([
-          getLocalFiles(),
-          getQueue(),
-        ])
-        setDownloadedSongs(localData.files || [])
-        setPlayQueue(queueData.queue || [])
+        const data = await getProcessingQueue().catch(() => null)
+        if (stopped) return
+        const active = new Set<string>()
+        for (const job of data?.processing || []) {
+          if (job.status !== 'error') active.add(job.videoId)
+        }
+        const finished = Object.keys(snapshot).some(id =>
+          snapshot[id].status === 'processing' && !active.has(id)
+        )
+        if (!library || (data && (readyCount !== data.readyCount || finished))) {
+          const { files, unsaved } = await getLocalFiles()
+          if (stopped) return
+          library = [...files, ...(unsaved || [])]
+          setDownloadedSongs(files)
+          setLegacySongs(unsaved || [])
+          if (data) setTemporarySongs(data.temporary || [])
+          readyCount = data?.readyCount
+        }
+        if (!data || token !== searchTokenRef.current) return
+
+        const ready = new Set(library.map(song => song.videoId))
+        const changes: Record<string, TrackAvailability> = {}
+        for (const [id, track] of Object.entries(snapshot)) {
+          if (track.status !== 'processing' && track.status !== 'not_found') continue
+          const status = ready.has(id) ? 'ready' : active.has(id) ? 'processing' : 'not_found'
+          if (status !== track.status) changes[id] = { status, exists: status !== 'not_found' }
+        }
+        if (Object.keys(changes).length) {
+          setExistingMap(prev => {
+            const next = { ...prev }
+            for (const [id, change] of Object.entries(changes)) {
+              if (prev[id] === snapshot[id]) next[id] = change
+            }
+            return next
+          })
+        }
       } catch (err) {
-        console.error('Failed to load data:', err)
+        console.error('Failed to refresh library:', err)
+      } finally {
+        if (!stopped) timer = setTimeout(poll, 2000)
       }
     }
-    loadData()
-  }, [])
 
-  const refreshQueue = useCallback(async () => {
-    try {
-      const queueData = await getQueue()
-      setPlayQueue(queueData.queue || [])
-    } catch (err) {
-      console.error('Failed to refresh queue:', err)
+    void poll()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
     }
-  }, [])
+  }, [libraryVersion])
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -132,6 +175,7 @@ export default function Home() {
       await refreshQueue()
       success('Added to queue')
     } catch (err) {
+      void refreshQueue()
       error('Failed to add to queue: ' + (err instanceof Error ? err.message : 'Unknown error'))
     }
   }
@@ -146,17 +190,28 @@ export default function Home() {
       await refreshQueue()
       success('Added to queue')
     } catch (err) {
+      void refreshQueue()
       error('Failed to add to queue: ' + (err instanceof Error ? err.message : 'Unknown error'))
     }
   }
 
   const handleRemoveFromQueue = async (videoId: string) => {
+    if (await removeSong(videoId)) success('Removed from queue')
+  }
+
+  const handleDelete = async (song: DownloadedSong) => {
+    if (!window.confirm(`Delete “${song.title}” and all its audio files? This also removes it from the queue.`)) return
     try {
-      await removeFromQueue(videoId)
-      setPlayQueue((prev) => prev.filter((q) => q.videoId !== videoId))
-      success('Removed from queue')
-    } catch {
-      error('Failed to remove from queue')
+      await deleteTrack(song.videoId)
+      setLibraryVersion(version => version + 1)
+      setDownloadedSongs(prev => prev.filter(item => item.videoId !== song.videoId))
+      setLegacySongs(prev => prev.filter(item => item.videoId !== song.videoId))
+      setExistingMap(prev => ({ ...prev, [song.videoId]: { exists: false, status: 'not_found' } }))
+      await refreshQueue()
+      success('Song deleted')
+      return true
+    } catch (err) {
+      error(err instanceof Error ? err.message : 'Failed to delete song')
     }
   }
 
@@ -164,10 +219,15 @@ export default function Home() {
     const availability = existingMap[item.videoId]
     if (availability?.exists !== false || availability.status !== 'not_found') return
     const token = searchTokenRef.current
-    setExistingMap(prev => ({ ...prev, [item.videoId]: { exists: true, status: 'processing' } }))
+    setExistingMap(prev => ({ ...prev, [item.videoId]: { exists: true, status: 'submitting' } }))
     try {
-      await startProcess(item.videoId, item.title, item.artist)
-      success('Processing started. Visit the Processing page to track progress.')
+      await startProcess(item.videoId, item.title, item.artist, 'karaoke', saveSongs, keepBacking)
+      if (searchTokenRef.current === token) {
+        setExistingMap(prev => ({ ...prev, [item.videoId]: { exists: true, status: 'processing' } }))
+      }
+      success(saveSongs
+        ? 'Processing started. Visit the Processing page to track progress.'
+        : 'Open Processing to play your temporary track when ready.')
     } catch (err) {
       if (searchTokenRef.current === token) {
         setExistingMap(prev => ({ ...prev, [item.videoId]: { exists: null, status: 'unknown' } }))
@@ -212,6 +272,24 @@ export default function Home() {
       <div className="flex flex-col lg:flex-row gap-6">
         {/* Left: Search Results */}
         <div className="flex-1 lg:flex-[3] min-w-0">
+          {results.length > 0 && !loading && (
+            <fieldset className="flex flex-wrap gap-x-5 gap-y-2 text-sm accent-fuchsia-600">
+              <legend className="sr-only">Processing options</legend>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={saveSongs} onChange={e => setSaveSongs(e.target.checked)} />
+                Save to library
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={keepBacking} onChange={e => setKeepBacking(e.target.checked)} />
+                Keep backing vocals
+              </label>
+              {!saveSongs && (
+                <p className="w-full text-xs text-zinc-500 dark:text-zinc-400">
+                  Play temporary tracks from Processing. They expire after an hour of inactivity or a server restart.
+                </p>
+              )}
+            </fieldset>
+          )}
           <SearchResults
             results={results}
             existingMap={existingMap}
@@ -228,7 +306,10 @@ export default function Home() {
         {/* Right: Queue + Downloaded Songs stacked, sticky */}
         <div className="lg:flex-[2] lg:max-w-md xl:max-w-lg">
           <div className="lg:sticky lg:top-6 space-y-6">
+            {queueError && <p role="alert" className="text-sm text-red-500">{queueError}</p>}
             <QueuePanel
+              onMove={moveSong}
+              moving={moving}
               queue={playQueue}
               nowPlayingVideoId={null}
               onPlay={navigateToKaraoke}
@@ -240,12 +321,24 @@ export default function Home() {
               }
             />
 
+            <TemporaryTracks songs={temporarySongs} />
             <LibraryPanel
+              onDelete={handleDelete}
               songs={downloadedSongs}
               playQueue={playQueue}
               onPlay={navigateToKaraoke}
               onAddToQueue={handleLibraryAddToQueue}
             />
+            {legacySongs.length > 0 && (
+              <LibraryPanel
+                heading="Previously unsaved files"
+                songs={legacySongs}
+                playQueue={playQueue}
+                onPlay={navigateToKaraoke}
+                onDelete={handleDelete}
+                onAddToQueue={handleLibraryAddToQueue}
+              />
+            )}
           </div>
         </div>
       </div>

@@ -51,6 +51,21 @@ def separate_stems(audio_path: Path, output_dir: Path, model: str = "htdemucs") 
     return stems_dir
 
 
+def split_backing_vocals(track_dir: Path, cache: Path):
+    try:
+        run_process(
+            [sys.executable, str(Path(__file__).with_name("backing.py")), str(track_dir), str(cache)],
+            timeout=STEMS_TIMEOUT_SECONDS,
+        )
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+        raise StemSeparationError(
+            code="backing_failed",
+            message="Backing vocal separation failed. Retry or process without backing vocals.",
+            detail=truncate_detail(str(exc.stderr or exc)[-500:]),
+        ) from exc
+    (track_dir / "lead.wav").replace(track_dir / "vocals.wav")
+
+
 def encode_playback_stems(track_dir: Path):
     instrumental_source = track_dir / "no_vocals.wav"
     vocals_source = track_dir / "vocals.wav"

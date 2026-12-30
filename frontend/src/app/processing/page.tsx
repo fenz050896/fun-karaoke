@@ -1,11 +1,12 @@
 'use client'
 
+import TemporaryTracks from '@/components/shared/TemporaryTracks'
 import { useEffect, useRef, useState } from 'react'
-import { clearFailedProcessingJobs, getProcessingQueue } from '@/lib/api'
+import { clearFailedProcessingJobs, getProcessingQueue, retryProcessingJob } from '@/lib/api'
 import PageContainer from '@/components/shared/PageContainer'
 
 interface ProcessingJob {
-  jobId?: string
+  jobId: string
   videoId: string
   title: string
   artist: string
@@ -16,33 +17,58 @@ interface ProcessingJob {
   errorDetail?: string
   lyricsWarning?: string
   mode: string
+  saved?: boolean
+  keepBacking?: boolean
 }
 
 export default function ProcessingPage() {
+  const [temporary, setTemporary] = useState<Pick<ProcessingJob, 'videoId' | 'title' | 'artist'>[]>([])
   const [processing, setProcessing] = useState<ProcessingJob[]>([])
   const [loading, setLoading] = useState(true)
   const [clearingFailed, setClearingFailed] = useState(false)
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const [retrying, setRetrying] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const requestId = useRef(0)
+
+  function loadProcessing() {
+    const id = ++requestId.current
+    return getProcessingQueue().then(data => {
+      if (id !== requestId.current) return
+      setProcessing(data.processing || [])
+      setTemporary(data.temporary || [])
+    }).catch(error => {
+      console.error('Failed to load processing:', error)
+    }).finally(() => {
+      if (id === requestId.current) setLoading(false)
+    })
+  }
 
   useEffect(() => {
-    const loadProcessing = async () => {
-      try {
-        const data = await getProcessingQueue()
-        setProcessing(data.processing || [])
-        setLoading(false)
-      } catch (error) {
-        console.error('Failed to load processing:', error)
-        setLoading(false)
-      }
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout>
+    async function poll() {
+      await loadProcessing()
+      if (!stopped) timer = setTimeout(poll, 2000)
     }
-
-    loadProcessing()
-    pollRef.current = setInterval(loadProcessing, 2000)
-
+    void poll()
     return () => {
-      if (pollRef.current) clearInterval(pollRef.current)
+      stopped = true
+      clearTimeout(timer)
     }
   }, [])
+
+  async function handleRetry(jobId: string) {
+    setRetrying(jobId)
+    setActionError(null)
+    try {
+      await retryProcessingJob(jobId)
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Retry failed')
+    } finally {
+      await loadProcessing()
+      setRetrying(null)
+    }
+  }
 
   const getStatusLabel = (status: string) => {
     switch (status) {
@@ -86,13 +112,13 @@ export default function ProcessingPage() {
   const failedJobs = processing.filter((job) => job.status === 'error')
 
   const handleClearFailed = async () => {
+    setActionError(null)
     setClearingFailed(true)
     try {
       await clearFailedProcessingJobs()
-      const data = await getProcessingQueue()
-      setProcessing(data.processing || [])
+      await loadProcessing()
     } catch (error) {
-      console.error('Failed to clear failed jobs:', error)
+      setActionError(error instanceof Error ? error.message : 'Failed to clear failed jobs')
     } finally {
       setClearingFailed(false)
     }
@@ -116,7 +142,7 @@ export default function ProcessingPage() {
         {failedJobs.length > 0 && (
           <button
             onClick={handleClearFailed}
-            disabled={clearingFailed}
+            disabled={clearingFailed || retrying !== null}
             className="self-start rounded-lg border border-red-500/30 px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-500/10 disabled:cursor-not-allowed disabled:opacity-60 dark:text-red-400"
           >
             {clearingFailed ? 'Clearing...' : 'Clear failed (' + failedJobs.length + ')'}
@@ -124,7 +150,9 @@ export default function ProcessingPage() {
         )}
       </div>
 
-      {processing.length === 0 ? (
+      <TemporaryTracks songs={temporary} />
+      {actionError && <p role="alert" className="mb-3 text-sm text-red-500">{actionError}</p>}
+      {processing.length === 0 ? temporary.length === 0 && (
         <div className="text-center py-12">
           <p className="text-zinc-500 dark:text-zinc-400">No songs being processed</p>
           <p className="text-zinc-400 dark:text-zinc-500 mt-2 text-sm">Add songs from the search page</p>
@@ -143,7 +171,7 @@ export default function ProcessingPage() {
                   </span>
                   <div>
                     <p className="font-medium text-zinc-900 dark:text-zinc-100">{job.title}</p>
-                    <p className="text-sm text-zinc-500 dark:text-zinc-400">{job.artist}</p>
+                    <p className="text-sm text-zinc-500 dark:text-zinc-400">{job.artist}{job.saved === false && ' · Temporary'}{job.keepBacking && ' · Backing vocals'}</p>
                   </div>
                 </div>
                 <span className="text-sm text-zinc-500 dark:text-zinc-400">
@@ -164,6 +192,13 @@ export default function ProcessingPage() {
                   <p className="text-sm font-medium text-red-600 dark:text-red-400">
                     {getJobErrorMessage(job)}
                   </p>
+                  <button
+                    onClick={() => handleRetry(job.jobId)}
+                    disabled={clearingFailed || retrying !== null}
+                    className="mt-2 rounded-lg border border-red-500/30 px-3 py-1 text-sm font-medium text-red-600 hover:bg-red-500/10 disabled:opacity-60 dark:text-red-400"
+                  >
+                    {retrying === job.jobId ? 'Retrying...' : 'Retry'}
+                  </button>
                   {getJobErrorDetail(job) && (
                     <p className="mt-1 text-xs text-red-500/80 dark:text-red-400/80 break-words">
                       {getJobErrorDetail(job)}

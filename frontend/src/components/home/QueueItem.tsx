@@ -1,5 +1,6 @@
 'use client'
 
+import QueueHandle from '@/components/shared/QueueHandle'
 import { motion } from 'framer-motion'
 
 interface QueueItemData {
@@ -13,6 +14,8 @@ interface QueueItemProps {
   index: number
   isNowPlaying: boolean
   onPlay: (videoId: string) => void
+  moving: boolean
+  onMove: (videoId: string, target: string) => void
   onRemove: (videoId: string) => void
 }
 
@@ -21,10 +24,13 @@ export default function QueueItem({
   index,
   isNowPlaying,
   onPlay,
+  moving,
+  onMove,
   onRemove,
 }: QueueItemProps) {
   return (
     <motion.div
+      data-song={item.videoId}
       layout
       initial={{ opacity: 0, scale: 0.95, height: 0 }}
       animate={{ opacity: 1, scale: 1, height: 'auto' }}
@@ -36,6 +42,7 @@ export default function QueueItem({
           : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/60 hover:border-zinc-300 dark:hover:border-zinc-700'
       }`}
     >
+      <QueueHandle title={item.title} disabled={moving} onMove={onMove} />
       {/* Position number */}
       <span
         className={`w-7 h-7 flex items-center justify-center rounded-full text-xs font-bold shrink-0 ${

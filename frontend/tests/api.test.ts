@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { checkTrackExists } from '@/lib/api'
+import { addToQueue, checkTrackExists, moveQueueItem, removeFromQueue } from '@/lib/api'
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => {
@@ -50,4 +50,11 @@ it('clears the timer on success and HTTP errors', async () => {
   expect(vi.getTimerCount()).toBe(0)
   await expect(checkTrackExists('two')).rejects.toThrow('Check failed')
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('rejects queue errors even when HTTP status is 200', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ success: false, error: 'Queue changed' })))
+  await expect(addToQueue('one')).rejects.toThrow('Queue changed')
+  await expect(removeFromQueue('one')).rejects.toThrow('Queue changed')
+  await expect(moveQueueItem('one', 'three')).rejects.toThrow('Queue changed')
 })

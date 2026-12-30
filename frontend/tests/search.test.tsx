@@ -5,7 +5,7 @@ import Home from '@/app/page'
 
 const api = vi.hoisted(() => ({
   searchYouTube: vi.fn(), checkTrackExists: vi.fn(), getLocalFiles: vi.fn(),
-  getQueue: vi.fn(), addToQueue: vi.fn(), removeFromQueue: vi.fn(), startProcess: vi.fn(),
+  getProcessingQueue: vi.fn(), getQueue: vi.fn(), addToQueue: vi.fn(), removeFromQueue: vi.fn(), startProcess: vi.fn(),
   success: vi.fn(), error: vi.fn(), info: vi.fn(),
 }))
 vi.mock('@/lib/api', () => api)
@@ -57,6 +57,7 @@ function item(title: string) {
 
 beforeEach(() => {
   api.getLocalFiles.mockResolvedValue({ files: [] })
+  api.getProcessingQueue.mockResolvedValue({ processing: [], readyCount: 0 })
   api.getQueue.mockResolvedValue({ queue: [] })
   api.searchYouTube.mockResolvedValue({ results: [first, second] })
   api.checkTrackExists.mockReset()
@@ -163,6 +164,44 @@ it('starts processing only after the status is confirmed not found', async () =>
   render(<Home />)
   await search()
   await act(async () => { fireEvent.click(within(item('First song')).getByRole('button', { name: 'Process' })); await flush() })
-  expect(api.startProcess).toHaveBeenCalledWith('one', 'First song', 'Artist')
+  expect(api.startProcess).toHaveBeenCalledWith('one', 'First song', 'Artist', 'karaoke', true, false)
   expect(within(item('First song')).getByText('Processing')).toBeDefined()
+})
+
+it('refreshes the library and processing results after jobs finish or fail', async () => {
+  vi.useFakeTimers()
+  try {
+    api.checkTrackExists.mockResolvedValue({ exists: true, status: 'processing' })
+    render(<Home />)
+    await search()
+    api.getProcessingQueue.mockResolvedValue({ processing: [{ videoId: 'two', status: 'error' }], readyCount: 1 })
+    api.getLocalFiles.mockResolvedValue({ files: [first] })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(within(item('First song')).getByRole('button', { name: 'Play' })).toBeDefined()
+    expect(within(item('Second song')).getByRole('button', { name: 'Process' })).toBeDefined()
+    expect(api.searchYouTube).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('requests temporary backing vocals and shows the returned playback link', async () => {
+  vi.useFakeTimers()
+  try {
+    api.searchYouTube.mockResolvedValue({ results: [first] })
+    api.checkTrackExists.mockResolvedValue({ exists: false, status: 'not_found' })
+    render(<Home />)
+    await search()
+    fireEvent.click(screen.getByLabelText('Save to library'))
+    fireEvent.click(screen.getByLabelText('Keep backing vocals'))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Process' })) })
+    expect(api.startProcess).toHaveBeenCalledWith('one', 'First song', 'Artist', 'karaoke', false, true)
+    api.getProcessingQueue.mockResolvedValue({
+      processing: [], readyCount: 1, temporary: [{ ...first, videoId: 'temp-id' }],
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(screen.getByRole('link', { name: 'Play' }).getAttribute('href')).toBe('/karaoke/temp-id')
+  } finally {
+    vi.useRealTimers()
+  }
 })
